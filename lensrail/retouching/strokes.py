@@ -7,7 +7,8 @@ from lensrail.registration import intersect
 
 
 def apply_strokes(automatic: Image.Image, area: Box, layer_ids: tuple[str, ...],
-                  strokes: tuple[Stroke, ...]) -> Image.Image:
+                  strokes: tuple[Stroke, ...],
+                  coverage: tuple[Image.Image, ...] | None = None) -> Image.Image:
     owners = automatic.copy()
     indices = {identity: index for index, identity in enumerate(layer_ids)}
     for stroke in strokes:
@@ -18,6 +19,13 @@ def apply_strokes(automatic: Image.Image, area: Box, layer_ids: tuple[str, ...],
         local = x0 - area[0], y0 - area[1], x1 - area[0], y1 - area[1]
         if stroke.layer_id is None:
             owners.paste(automatic.crop(local), local)
+            continue
+        index = indices[stroke.layer_id]
+        if coverage is None:
+            owners.paste(index, local)
         else:
-            owners.paste(indices[stroke.layer_id], local)
+            # A layer can only take pixels it actually captured; points it missed
+            # keep whichever owner (or the uncovered mark) they had before.
+            allowed = coverage[index].crop(local)
+            owners.paste(index, local, mask=allowed)
     return owners

@@ -11,7 +11,7 @@ from PIL import Image, ImageTk
 
 from lensrail.project import import_frames, load_project, save_project, Stroke
 from lensrail.registration import intersect
-from lensrail.render import COLORS, export_png, render_project, render_strokes
+from lensrail.render import COLORS, UNCOVERED, export_png, render_project, render_strokes
 from lensrail.samples import make_sample
 from .inspection_panel import InspectionPanel
 from .compare_desk import CompareDesk
@@ -20,6 +20,7 @@ from .review_desk import ReviewDesk
 from .intake_desk import IntakeDesk
 from .quality_desk import QualityDesk
 from .training_desk import TrainingDesk
+from .preview import displayable
 
 VIEWS = ("Composite", "Focus map", "Aligned frame", "Reference")
 MODES = ("Inspect", "Align", "Crop", "Override", "Erase")
@@ -111,12 +112,17 @@ class Desk:
                                  borderwidth=0, highlightthickness=0, exportselection=False)
         self.layers.pack(fill="both", expand=True)
         self.layers.bind("<<ListboxSelect>>", lambda event: self._paint())
+        self.edge_preserve = tk.BooleanVar(value=False)
+        ttk.Checkbutton(sidebar, text="Edge-preserving coverage",
+                        variable=self.edge_preserve,
+                        command=self.toggle_edge_preserve).pack(anchor="w", pady=(10, 0))
         ttk.Label(sidebar, textvariable=self.metadata, style="Muted.TLabel",
                   wraplength=235, justify="left").pack(anchor="w", pady=(11, 10))
         ttk.Button(sidebar, text="Undo last override or erase",
                    command=self.undo_override).pack(fill="x", pady=2)
-        ttk.Button(sidebar, text="Use full shared coverage",
-                   command=self.reset_crop).pack(fill="x", pady=2)
+        self.full_coverage = ttk.Button(sidebar, text="Use full shared coverage",
+                                        command=self.reset_crop)
+        self.full_coverage.pack(fill="x", pady=2)
         ttk.Button(sidebar, text="Clear alignment",
                    command=self.clear_alignment).pack(fill="x", pady=2)
         ttk.Label(self.root, textvariable=self.status, style="Muted.TLabel",
@@ -283,6 +289,7 @@ class Desk:
 
     def _show(self, project, result, dirty, *, layer):
         self.project, self.result, self.dirty = project, result, dirty
+        self.edge_preserve.set(project.edge_preserve)
         self.layers.delete(0, "end")
         for index, placement in enumerate(result.placements):
             source = placement.layer
@@ -291,11 +298,26 @@ class Desk:
         self.layers.selection_set(layer)
         self.layers.see(layer)
         width, height = result.composite.size
+        scope = ("union of every frame" if result.edge_preserve else "shared overlap")
         self.metadata.set(f"Output {width} × {height} px\n"
-                          f"Shared coverage {result.coverage}\n"
+                          f"Coverage {result.coverage} ({scope})\n"
                           f"Edit marks {len(project.strokes)}")
+        self.full_coverage.configure(
+            text="Use full frame union" if result.edge_preserve else "Use full shared coverage")
         self._title()
         self._paint()
+
+    def toggle_edge_preserve(self):
+        if self.project is None:
+            self.edge_preserve.set(False)
+            return
+        project = replace(self.project, edge_preserve=self.edge_preserve.get())
+        if self._change(project, reuse_placement=True):
+            if project.edge_preserve:
+                self.status.set("Edge-preserving coverage: single-layer regions keep that layer; "
+                                "uncovered points export transparent.")
+            else:
+                self.status.set("Restricted to the overlap shared by every layer.")
 
     def _change(self, project, *, strokes_only=False, reuse_placement=False):
         try:
@@ -333,7 +355,8 @@ class Desk:
     def reset_crop(self):
         if self.project and self.project.crop is not None:
             if self._change(replace(self.project, crop=None), reuse_placement=True):
-                self.status.set("Restored the full shared coverage.")
+                scope = "full frame union" if self.project.edge_preserve else "full shared coverage"
+                self.status.set(f"Restored the {scope}.")
 
     def clear_alignment(self):
         if self.project and self.project.anchor is not None:
@@ -347,10 +370,18 @@ class Desk:
             source = self.project.layers[0].image
             return source, (0, 0, source.width, source.height)
         if which == "Aligned frame":
-            return result.aligned[self._selected()], result.area
+            index = self._selected()
+            if result.edge_preserve:
+                return self._aligned_with_mask(index), result.area
+            return result.aligned[index], result.area
         if which == "Focus map":
             return result.focus_image(), result.area
         return result.composite, result.area
+
+    def _aligned_with_mask(self, index):
+        image = self.result.aligned[index].convert("RGBA")
+        image.putalpha(self.result.masks[index])
+        return displayable(image)
 
     def _paint(self):
         self.canvas.delete("all")
@@ -362,6 +393,7 @@ class Desk:
                                     text="Load frames to start a focus stack.")
             return
         image, area = self._preview()
+        image = displayable(image)
         scale = min(max(1, width - 16) / image.width, max(1, height - 16) / image.height)
         draw_w = max(1, round(image.width * scale))
         draw_h = max(1, round(image.height * scale))
@@ -447,8 +479,13 @@ class Desk:
             return
         automatic, final, rgb = hit
         layers = self.project.layers
-        self.status.set(f"({x}, {y})  RGB {rgb}   •   Final {layers[final].label}"
-                        f"   •   Automatic {layers[automatic].label}")
+        if final == UNCOVERED:
+            self.status.set(f"({x}, {y})  not captured by any layer  •  transparent output")
+            return
+        auto_label = ("no layer" if automatic == UNCOVERED
+                      else layers[automatic].label)
+        self.status.set(f"({x}, {y})  RGB {rgb[:3]}   •   Final {layers[final].label}"
+                        f"   •   Automatic {auto_label}")
 
 
 def main():

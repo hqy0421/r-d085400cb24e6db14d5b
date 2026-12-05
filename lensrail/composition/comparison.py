@@ -54,6 +54,15 @@ def to_image(box: Box, area: Box) -> Box:
     return left - x, top - y, right - x, bottom - y
 
 
+def flatten(image: Image.Image, matte=(255, 255, 255)) -> Image.Image:
+    """Composite an RGBA render onto a matte so transparent points have RGB values."""
+    if image.mode != "RGBA":
+        return image
+    base = Image.new("RGB", image.size, matte)
+    base.paste(image.convert("RGB"), mask=image.getchannel("A"))
+    return base
+
+
 def checked_tolerance(value: int):
     if type(value) is not int or not 0 <= value <= 254:
         raise ValueError("Difference tolerance must be an integer from 0 to 254.")
@@ -88,8 +97,8 @@ def compare(before: Render, after: Render, tolerance: int, tile=64) -> Compariso
     area = intersect(before.area, after.area)
     if area is None:
         raise ValueError("There is no shared crop between these renders.")
-    earlier = before.composite.crop(to_image(area, before.area))
-    later = after.composite.crop(to_image(area, after.area))
+    earlier = flatten(before.composite.crop(to_image(area, before.area)))
+    later = flatten(after.composite.crop(to_image(area, after.area)))
     delta = max_channel(ImageChops.difference(earlier, later))
     mask = delta.point([0 if level <= tolerance else 255 for level in range(256)])
     cells = tuple(measure(area, delta, mask, tile))

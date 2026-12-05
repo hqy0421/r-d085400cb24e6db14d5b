@@ -11,7 +11,6 @@ from PIL import Image
 from lensrail.desk import Desk
 from lensrail.samples import DEMO_ANCHOR, DEMO_ORIGINS
 
-
 def drag(desk, box):
     x, y, width, height, area = desk.viewport
     left, top, right, bottom = area
@@ -65,6 +64,43 @@ def main():
                 assert image.size == (86, 73)
                 assert image.getpixel(point) == expected
             print(f"Tk flow: registration {DEMO_ORIGINS}; crop {image.size}; override RGB {expected}")
+
+            # Edge-preserving coverage: the output grows to the frame union and
+            # exports alpha; the preview canvas keeps the same output geometry.
+            assert desk.edge_preserve.get() is False
+            desk.reset_crop()
+            root.update()
+            desk.edge_preserve.set(True)
+            desk.toggle_edge_preserve()
+            root.update()
+            assert desk.project.edge_preserve is True
+            assert desk.result.composite.mode == "RGBA"
+            union_size = desk.result.composite.size
+            assert union_size == (491, 327), union_size
+            assert desk.result.area == (-6, -3, 485, 324)
+            _, _, view_w, view_h, view_area = desk.viewport
+            assert view_area == desk.result.area
+            assert (view_w, view_h) and desk.photo.width() and desk.photo.height()
+            alpha = desk.result.composite.getchannel("A")
+            assert alpha.getextrema()[0] == 0  # some points are captured by nobody
+            edge_target = Path(directory) / "edge.png"
+            with patch("lensrail.desk.filedialog.asksaveasfilename",
+                       return_value=str(edge_target)):
+                desk.save_composite()
+            with Image.open(edge_target) as image:
+                assert image.mode == "RGBA"
+                assert image.size == union_size
+                exported_alpha = image.getchannel("A").tobytes()
+                assert exported_alpha == alpha.tobytes()
+            # Switching back to shared coverage returns the intersection RGB render.
+            desk.edge_preserve.set(False)
+            desk.toggle_edge_preserve()
+            root.update()
+            assert desk.project.edge_preserve is False
+            assert desk.result.composite.mode == "RGB"
+            assert desk.result.area == (5, 4, 474, 317)
+            print(f"Tk edge flow: union {union_size} with transparent margins, "
+                  f"back to intersection {desk.result.composite.size}")
         finally:
             root.destroy()
 

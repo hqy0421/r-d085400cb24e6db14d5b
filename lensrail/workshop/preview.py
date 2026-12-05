@@ -3,7 +3,36 @@ from math import ceil, floor
 import tkinter as tk
 from tkinter import ttk
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
+
+CHECK_LIGHT = "#9fb4bd"
+CHECK_DARK = "#7e929c"
+CHECK_SIZE = 16
+
+
+def checkerboard(size):
+    """RGB matte rendered where an edge-preserving output is transparent."""
+    width, height = size
+    matte = Image.new("RGB", size, CHECK_LIGHT)
+    draw = ImageDraw.Draw(matte)
+    cells_x = ceil(width / CHECK_SIZE)
+    cells_y = ceil(height / CHECK_SIZE)
+    for row in range(cells_y):
+        for col in range(cells_x):
+            if (row + col) % 2:
+                x0, y0 = col * CHECK_SIZE, row * CHECK_SIZE
+                draw.rectangle((x0, y0, min(x0 + CHECK_SIZE, width),
+                                min(y0 + CHECK_SIZE, height)), fill=CHECK_DARK)
+    return matte
+
+
+def displayable(image):
+    """Flatten RGBA pixels onto the checkerboard so the preview matches the export bounds."""
+    if image.mode != "RGBA":
+        return image
+    base = checkerboard(image.size)
+    base.paste(image.convert("RGB"), mask=image.getchannel("A"))
+    return base
 
 
 class Preview:
@@ -59,6 +88,7 @@ class Preview:
         left, top, right, bottom = area
         if image.size != (right - left, bottom - top):
             raise ValueError("Preview image does not match its crop.")
+        image = displayable(image)
         reset = self.area != area or self.data is None
         self.data, self.area = image, area
         if reset:

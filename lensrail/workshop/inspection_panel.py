@@ -4,6 +4,7 @@ from tkinter import ttk
 
 from PIL import Image, ImageTk
 
+from lensrail.composition.comparison import flatten
 from lensrail.composition.inspection import inspect
 
 
@@ -16,7 +17,11 @@ class InspectionPanel:
         body = ttk.Frame(self.window, padding=12)
         body.pack(fill="both", expand=True)
         x0, y0, x1, y1 = data.area
-        ttk.Label(body, text=f"Crop ({x0}, {y0})–({x1}, {y1}) · {data.changed:,} of {data.pixels:,} pixels overridden").pack(anchor="w")
+        caption = (f"Crop ({x0}, {y0})–({x1}, {y1}) · {data.changed:,} of "
+                   f"{data.pixels:,} captured pixels overridden")
+        if data.uncovered:
+            caption += f" · {data.uncovered:,} pixels not captured by any layer"
+        ttk.Label(body, text=caption).pack(anchor="w")
         columns = ("Layer", "Δ X", "Δ Y", "Mean residual", "Auto", "Final", "Gained", "Lost")
         report = ttk.Treeview(body, columns=columns, show="headings", height=min(9, len(data.layers)))
         for i, column in enumerate(columns):
@@ -30,7 +35,7 @@ class InspectionPanel:
         report.pack(fill="x", pady=(9, 12))
         preview = Image.composite(
             Image.new("RGB", result.composite.size, "#e97146"),
-            result.composite.convert("L").convert("RGB"), data.mask,
+            flatten(result.composite).convert("L").convert("RGB"), data.mask,
         )
         preview.thumbnail((580, 380))
         self.image = ImageTk.PhotoImage(preview, master=self.window)

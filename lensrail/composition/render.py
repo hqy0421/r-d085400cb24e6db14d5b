@@ -3,11 +3,13 @@
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 
-from lensrail.focus import automatic_map, compose
+from lensrail.focus import (
+    UNCOVERED, automatic_map, compose, compose_rgba, coverage_automatic_map,
+)
 from lensrail.project import Box, Project
-from lensrail.registration import Placement, intersect, register
+from lensrail.registration import Placement, intersect, register, union
 from lensrail.retouch import apply_strokes
 
 COLORS = (
@@ -16,6 +18,8 @@ COLORS = (
     (197, 226, 124), (180, 139, 189), (78, 219, 143), (250, 206, 179),
     (209, 206, 252), (128, 179, 188), (212, 156, 65), (226, 142, 142),
 )
+# Distinct neutral marking for points no layer captured.
+UNCOVERED_COLOR = (48, 56, 64)
 
 
 @dataclass(frozen=True)
@@ -27,13 +31,33 @@ class Render:
     automatic: Image.Image
     owners: Image.Image
     composite: Image.Image
+    masks: tuple[Image.Image, ...] = ()
+
+    @property
+    def edge_preserve(self) -> bool:
+        return bool(self.masks)
 
     def focus_image(self) -> Image.Image:
         indexed = self.owners.copy()
-        indexed.putpalette([channel for color in COLORS for channel in color])
-        return indexed.convert("RGB")
+        palette = [channel for color in COLORS for channel in color]
+        palette += [0] * (256 * 3 - len(palette))
+        for offset in range(UNCOVERED * 3, UNCOVERED * 3 + 3):
+            palette[offset] = UNCOVERED_COLOR[offset - UNCOVERED * 3]
+        indexed.putpalette(palette)
+        image = indexed.convert("RGB")
+        if self.edge_preserve:
+            image.putalpha(self._covered_mask())
+        return image
 
-    def probe(self, x: int, y: int) -> tuple[int, int, tuple[int, int, int]] | None:
+    def _covered_mask(self) -> Image.Image:
+        if not self.edge_preserve:
+            return Image.new("L", self.owners.size, 255)
+        mask = self.masks[0].copy()
+        for layer_mask in self.masks[1:]:
+            mask = ImageChops.lighter(mask, layer_mask)
+        return mask
+
+    def probe(self, x: int, y: int) -> tuple[int, int, tuple[int, ...]] | None:
         x0, y0, x1, y1 = self.area
         if not (x0 <= x < x1 and y0 <= y < y1):
             return None
@@ -45,27 +69,45 @@ class Render:
 def render_project(project: Project, placements: tuple[Placement, ...] | None = None) -> Render:
     if placements is None:
         placements = register(project.layers, project.anchor)
-    coverage = intersect(*(placement.bounds for placement in placements))
-    if coverage is None:
+    bounds = tuple(placement.bounds for placement in placements)
+    shared = intersect(*bounds)
+    if project.edge_preserve:
+        coverage = union(*bounds)
+        area = coverage if project.crop is None else intersect(coverage, project.crop)
+        if area is None:
+            raise ValueError("The requested crop misses every frame.")
+        masks = tuple(placement.covers(area) for placement in placements)
+        aligned = tuple(placement.sample_partial(area) for placement in placements)
+        automatic = coverage_automatic_map(aligned, masks)
+        owners, composite = _finish(project, area, aligned, automatic, masks)
+        return Render(placements, coverage, area, aligned, automatic, owners, composite, masks)
+    if shared is None:
         raise ValueError("The aligned frames have no shared coverage.")
-    area = coverage if project.crop is None else intersect(coverage, project.crop)
+    area = shared if project.crop is None else intersect(shared, project.crop)
     if area is None:
         raise ValueError("The requested crop misses the shared coverage.")
     aligned = tuple(placement.sample(area) for placement in placements)
     automatic = automatic_map(aligned)
     owners, composite = _finish(project, area, aligned, automatic)
-    return Render(placements, coverage, area, aligned, automatic, owners, composite)
+    return Render(placements, shared, area, aligned, automatic, owners, composite)
 
 
-def _finish(project, area, aligned, automatic):
+def _finish(project, area, aligned, automatic, masks=()):
     layer_ids = tuple(layer.id for layer in project.layers)
-    owners = apply_strokes(automatic, area, layer_ids, project.strokes)
-    return owners, compose(aligned, owners)
+    owners = apply_strokes(automatic, area, layer_ids, project.strokes,
+                           masks if masks else None)
+    if masks:
+        composite = compose_rgba(aligned, owners, masks)
+    else:
+        composite = compose(aligned, owners)
+    return owners, composite
 
 
 def render_strokes(project: Project, previous: Render) -> Render:
     """Reuse base scores when only the ordered override list has changed."""
-    owners, composite = _finish(project, previous.area, previous.aligned, previous.automatic)
+    owners, composite = _finish(
+        project, previous.area, previous.aligned, previous.automatic, previous.masks
+    )
     return replace(previous, owners=owners, composite=composite)
 
 

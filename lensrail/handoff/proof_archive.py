@@ -72,12 +72,12 @@ def release(project, result, review):
 def decode_image(data: bytes, expected_size=None):
     with Image.open(BytesIO(data)) as image:
         if image.format != "PNG" or image.mode not in ("RGB", "RGBA"):
-            raise ValueError("A proof image is not an RGB PNG.")
+            raise ValueError("A proof image must be an RGB or RGBA PNG.")
         if image.width * image.height > 5_000_000:
             raise ValueError("A proof image exceeds the pixel limit.")
         if expected_size is not None and image.size != expected_size:
             raise ValueError("A proof image has incorrect crop dimensions.")
-        return image.convert("RGB")
+        return image.convert(image.mode)
 
 
 def inspect_packet(payload):

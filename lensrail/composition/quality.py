@@ -6,7 +6,7 @@ from PIL import Image, ImageChops, ImageStat
 
 from lensrail.alignment.registration import intersect
 from lensrail.stack.project import Box
-from .comparison import cell_ranges, to_image
+from .comparison import cell_ranges, flatten, to_image
 from .scoring import detail_score
 
 
@@ -22,7 +22,7 @@ class Region:
 
     @property
     def clipped_share(self):
-        return (self.dark + self.bright) / self.pixels
+        return (self.dark + self.bright) / self.pixels if self.pixels else 0.0
 
 
 @dataclass(frozen=True)
@@ -63,7 +63,8 @@ def gather(box, crop, detail, light, edits, owners, layers):
     change_count = edits.crop(bounds).histogram()[255]
     owner_count = owners.crop(bounds).histogram()
     local = detail.crop(bounds)
-    return Region(box, local.width * local.height, ImageStat.Stat(local).mean[0],
+    covered = sum(owner_count[:layers])
+    return Region(box, covered, ImageStat.Stat(local).mean[0],
                   sum(histogram[:5]), sum(histogram[251:]), change_count, tuple(owner_count[:layers]))
 
 
@@ -72,13 +73,14 @@ def review_crop(render, limits, selection=None):
     if area is None:
         raise ValueError("Select a region inside the rendered crop.")
     # Score the complete rendered image so boundaries of the review grid never create false detail.
-    scores = detail_score(render.composite)
-    brightness = render.composite.convert("L")
+    visible = flatten(render.composite)
+    scores = detail_score(visible)
+    brightness = visible.convert("L")
     difference = ImageChops.difference(render.automatic, render.owners).point([0] + [255] * 255)
     images = (scores, brightness, difference, render.owners, len(render.placements))
     base = gather(area, render.area, *images)
     regions = tuple(gather(box, render.area, *images) for box in cell_ranges(area, limits.tile_width))
-    overlay = render.composite.crop(to_image(area, render.area))
+    overlay = visible.crop(to_image(area, render.area))
     for item in regions:
         low = item.mean_detail < limits.detail
         clip = item.clipped_share > limits.clipping

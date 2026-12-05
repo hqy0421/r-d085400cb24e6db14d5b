@@ -31,6 +31,29 @@ class Placement:
             x0 - self.dx, y0 - self.dy, x1 - self.dx, y1 - self.dy,
         ))
 
+    def sample_partial(self, area: Box, fill=(0, 0, 0)) -> Image.Image:
+        """Crop an output rectangle, filling the parts this frame did not capture."""
+        x0, y0, x1, y1 = area
+        canvas = Image.new("RGB", (x1 - x0, y1 - y0), fill)
+        visible = intersect(self.bounds, area)
+        if visible is None:
+            return canvas
+        v0, v1, v2, v3 = visible
+        patch = self.layer.image.crop((v0 - self.dx, v1 - self.dy,
+                                       v2 - self.dx, v3 - self.dy))
+        canvas.paste(patch, (v0 - x0, v1 - y0))
+        return canvas
+
+    def covers(self, area: Box) -> Image.Image:
+        """L-mode mask that is white where this frame covers the output rectangle."""
+        x0, y0, x1, y1 = area
+        mask = Image.new("L", (x1 - x0, y1 - y0), 0)
+        visible = intersect(self.bounds, area)
+        if visible is not None:
+            v0, v1, v2, v3 = visible
+            mask.paste(255, (v0 - x0, v1 - y0, v2 - x0, v3 - y0))
+        return mask
+
 
 def intersect(*boxes: Box) -> Box | None:
     if not boxes:
@@ -40,6 +63,17 @@ def intersect(*boxes: Box) -> Box | None:
     x1 = min(box[2] for box in boxes)
     y1 = min(box[3] for box in boxes)
     return (x0, y0, x1, y1) if x0 < x1 and y0 < y1 else None
+
+
+def union(*boxes: Box) -> Box | None:
+    if not boxes:
+        return None
+    return (
+        min(box[0] for box in boxes),
+        min(box[1] for box in boxes),
+        max(box[2] for box in boxes),
+        max(box[3] for box in boxes),
+    )
 
 
 def _match(reference: Image.Image, target: Image.Image, area: Box):

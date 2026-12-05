@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import ImageChops, ImageStat
 
 from lensrail.alignment.registration import intersect
-from lensrail.composition.comparison import to_image
+from lensrail.composition.comparison import flatten, to_image
 from lensrail.stack.training import TrainingRun
 
 
@@ -44,7 +44,8 @@ def assess_training(run: TrainingRun, result):
             continue
         crop = to_image(region, result.area)
         owning = result.owners.crop(crop)
-        delta = ImageChops.difference(run.reference.crop(region), result.composite.crop(crop))
+        produced = flatten(result.composite.crop(crop))
+        delta = ImageChops.difference(run.reference.crop(region), produced)
         error = sum(ImageStat.Stat(delta).mean) / 3
         measurements.append(TargetReading(index + 1, region, index + 1, owning.width * owning.height,
                                           owning.histogram()[index], error))

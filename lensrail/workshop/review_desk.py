@@ -153,7 +153,10 @@ class ReviewDesk:
 
     def probe(self, x, y):
         marker = self.result.probe(x, y)
-        return f"Reference {x}, {y} · RGB {marker[2]}" if marker else ""
+        if not marker:
+            return ""
+        rgb = marker[2][:3]
+        return f"Reference {x}, {y} · RGB {rgb}"
 
     def finding(self, box):
         if self.record.signed_by:

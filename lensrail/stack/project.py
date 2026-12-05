@@ -36,6 +36,7 @@ class Project:
     anchor: Box | None = None
     crop: Box | None = None
     strokes: tuple[Stroke, ...] = ()
+    edge_preserve: bool = False
 
 
 def box_value(data) -> Box:
@@ -97,6 +98,9 @@ def load_project(path) -> Project:
         raise ValueError("A project cannot act as its own source frame.")
     anchor = None if data["anchor"] is None else box_value(data["anchor"])
     crop = None if data["crop"] is None else box_value(data["crop"])
+    edge_preserve = data.get("edge_preserve", False)
+    if not isinstance(edge_preserve, bool):
+        raise ValueError("Edge-preserving coverage must be a boolean flag.")
     ids = {layer.id for layer in layers}
     strokes = []
     for row in data["strokes"]:
@@ -104,7 +108,7 @@ def load_project(path) -> Project:
         if identity is not None and identity not in ids:
             raise ValueError(f"Override uses a missing layer: {identity}")
         strokes.append(Stroke(box_value(row["box"]), identity))
-    return Project(layers, anchor, crop, tuple(strokes))
+    return Project(layers, anchor, crop, tuple(strokes), edge_preserve)
 
 
 def save_project(project: Project, path) -> None:
@@ -121,6 +125,7 @@ def save_project(project: Project, path) -> None:
         "anchor": project.anchor,
         "crop": project.crop,
         "strokes": [asdict(stroke) for stroke in project.strokes],
+        "edge_preserve": project.edge_preserve,
     }
     temporary = None
     try:

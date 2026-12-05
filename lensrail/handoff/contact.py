@@ -4,6 +4,7 @@ from math import ceil
 
 from PIL import Image, ImageDraw, ImageFont
 
+from lensrail.composition.comparison import flatten
 from lensrail.composition.inspection import inspect
 
 
@@ -66,7 +67,7 @@ def thumbnails(project, result, *, columns=3, width=240):
         draw.rounded_rectangle((x, y, x + width, y + height + 45), radius=7, fill="#fff")
         image = item.frame.copy()
         image.thumbnail((width - 16, height - 8), Image.Resampling.LANCZOS)
-        proof.paste(image.convert("RGB"), (x + (width - image.width) // 2, y + (height - image.height) // 2))
+        proof.paste(flatten(image), (x + (width - image.width) // 2, y + (height - image.height) // 2))
         name = shorten(draw, item.name, text, width - 16)
         note = shorten(draw, item.subtitle, small, width - 16)
         draw.text((x + 8, y + height + 4), name, fill="#243d36", font=text)

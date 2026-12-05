@@ -5,7 +5,9 @@ import unittest
 
 from PIL import Image
 
+from lensrail.alignment.registration import Placement
 from lensrail.composition.inspection import inspect
+from lensrail.composition.scoring import UNCOVERED
 from lensrail.project import Stroke, import_frames, load_project, save_project
 from lensrail.render import COLORS, export_png, render_project, render_strokes
 from lensrail.samples import DEMO_ORIGINS, make_sample
@@ -98,6 +100,161 @@ class LensRailPipeline(unittest.TestCase):
         self.assertEqual(result.area, (0, 0, 63, 52))
         self.assertEqual(result.owners.getextrema(), (0, 0))
         self.assertEqual(result.probe(34, 16)[2], (64, 80, 96))
+
+
+def shifted(project, offsets):
+    return tuple(Placement(layer, dx, dy, None)
+                 for layer, (dx, dy) in zip(project.layers, offsets, strict=True))
+
+
+class EdgePreservingCoverage(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        # A covers reference x 0..40, B covers x 20..60; full height each.
+        self.red = Image.new("RGB", (40, 30), (200, 30, 30))
+        for y in range(2, 28):  # engraved line in the strip only A captures
+            self.red.putpixel((1, y), (255, 255, 255))
+        self.blue = Image.new("RGB", (40, 30), (30, 30, 200))
+        self.paths = []
+        for name, frame in (("a", self.red), ("b", self.blue)):
+            path = self.root / f"{name}.png"
+            frame.save(path)
+            self.paths.append(path)
+        self.project = import_frames(self.paths)
+        self.placements = shifted(self.project, ((0, 0), (20, 0)))
+
+    def test_default_render_stays_rgb_and_intersection_based(self):
+        result = render_project(self.project, self.placements)
+        self.assertEqual(result.area, (20, 0, 40, 30))
+        self.assertEqual(result.composite.mode, "RGB")
+        self.assertEqual(result.masks, ())
+
+    def test_union_output_keeps_single_layer_edges_and_their_detail(self):
+        result = render_project(replace(self.project, edge_preserve=True), self.placements)
+        self.assertEqual(result.area, (0, 0, 60, 30))
+        self.assertEqual(result.composite.mode, "RGBA")
+        # A-only strip keeps layer A, including the edge ruling.
+        self.assertEqual(result.owners.getpixel((5, 10)), 0)
+        self.assertEqual(result.composite.getpixel((5, 10)), (200, 30, 30, 255))
+        self.assertEqual(result.composite.getpixel((1, 5)), (255, 255, 255, 255))
+        # B-only strip keeps layer B.
+        self.assertEqual(result.owners.getpixel((50, 10)), 1)
+        self.assertEqual(result.composite.getpixel((50, 10)), (30, 30, 200, 255))
+        # Overlap still chooses the focus owner normally.
+        self.assertEqual(result.probe(30, 10)[1], result.automatic.getpixel((30, 10)))
+        self.assertNotIn(UNCOVERED, result.owners.getdata())
+        self.assertEqual(result.composite.getchannel("A").getextrema(), (255, 255))
+
+    def test_points_captured_by_nobody_export_transparent(self):
+        green = Image.new("RGB", (40, 24), (20, 180, 20))
+        path = self.root / "c.png"
+        green.save(path)
+        project = import_frames([*self.paths, path])
+        placements = shifted(project, ((0, 0), (20, 0), (0, 40)))
+        result = render_project(replace(project, edge_preserve=True), placements)
+        self.assertEqual(result.area, (0, 0, 60, 64))
+        # Gap band y 30..40 is captured by nobody.
+        self.assertEqual(result.owners.getpixel((10, 35)), UNCOVERED)
+        self.assertEqual(result.composite.getpixel((10, 35)), (0, 0, 0, 0))
+        self.assertEqual(result.composite.getpixel((50, 35))[3], 0)
+        # A region only the third frame reaches still renders.
+        self.assertEqual(result.owners.getpixel((10, 50)), 2)
+        self.assertEqual(result.composite.getpixel((10, 50)), (20, 180, 20, 255))
+
+    def test_override_on_a_missing_layer_keeps_the_usable_pixel(self):
+        green = Image.new("RGB", (40, 24), (20, 180, 20))
+        path = self.root / "c.png"
+        green.save(path)
+        project = import_frames([*self.paths, path])
+        placements = shifted(project, ((0, 0), (20, 0), (0, 40)))
+        base = render_project(replace(project, edge_preserve=True), placements)
+        # Asking for B across the uncovered gap cannot fill the gap.
+        gap = Stroke((0, 30, 60, 40), project.layers[1].id)
+        result = render_strokes(replace(project, edge_preserve=True, strokes=(gap,)), base)
+        self.assertEqual(result.owners.getpixel((10, 35)), UNCOVERED)
+        self.assertEqual(result.composite.getpixel((10, 35))[3], 0)
+        # Asking for B on A-only pixels leaves A's usable pixels in place.
+        edge = Stroke((0, 5, 10, 15), project.layers[1].id)
+        result = render_strokes(replace(project, edge_preserve=True, strokes=(edge,)), base)
+        self.assertEqual(result.owners.getpixel((5, 10)), 0)
+        self.assertEqual(result.composite.getpixel((5, 10)), (200, 30, 30, 255))
+        # The same layer overrides normally where it does cover the pixels.
+        inside = Stroke((45, 5, 55, 15), project.layers[1].id)
+        result = render_strokes(replace(project, edge_preserve=True, strokes=(inside,)), base)
+        self.assertEqual(result.owners.getpixel((50, 10)), 1)
+
+    def test_erase_restores_automatic_selection_including_uncovered(self):
+        project = replace(self.project, edge_preserve=True)
+        base = render_project(project, self.placements)
+        stroke = Stroke((45, 5, 55, 15), self.project.layers[1].id)
+        erase = Stroke((48, 8, 52, 12), None)
+        result = render_strokes(
+            replace(project, strokes=(stroke, erase)), base)
+        self.assertEqual(result.owners.getpixel((50, 10)),
+                         base.automatic.getpixel((50, 10)))
+
+    def test_crop_is_clipped_against_the_union(self):
+        project = replace(self.project, edge_preserve=True, crop=(0, 0, 15, 30))
+        result = render_project(project, self.placements)
+        self.assertEqual(result.area, (0, 0, 15, 30))
+        self.assertEqual(result.composite.size, (15, 30))
+        with self.assertRaisesRegex(ValueError, "misses every frame"):
+            render_project(replace(project, crop=(100, 100, 120, 120)), self.placements)
+
+    def test_focus_map_marks_uncovered_points_transparent(self):
+        green = Image.new("RGB", (40, 24), (20, 180, 20))
+        path = self.root / "c.png"
+        green.save(path)
+        project = import_frames([*self.paths, path])
+        placements = shifted(project, ((0, 0), (20, 0), (0, 40)))
+        result = render_project(replace(project, edge_preserve=True), placements)
+        focus = result.focus_image()
+        self.assertEqual(focus.mode, "RGBA")
+        self.assertEqual(focus.getpixel((10, 35))[3], 0)
+        self.assertEqual(focus.getpixel((5, 10))[:3], COLORS[0])
+        self.assertEqual(focus.getpixel((50, 10))[:3], COLORS[1])
+
+    def test_inspection_counts_covered_pixels_and_uncovered_separately(self):
+        green = Image.new("RGB", (40, 24), (20, 180, 20))
+        path = self.root / "c.png"
+        green.save(path)
+        project = import_frames([*self.paths, path])
+        placements = shifted(project, ((0, 0), (20, 0), (0, 40)))
+        edge_project = replace(project, edge_preserve=True)
+        result = render_project(edge_project, placements)
+        report = inspect(edge_project, result)
+        # Gap band 60x10 plus the lower-right strip C never reaches (20x24).
+        self.assertEqual(report.uncovered, 60 * 10 + 20 * 24)
+        self.assertEqual(report.pixels, 60 * 64 - report.uncovered)
+        self.assertEqual(
+            report.pixels + report.uncovered, result.owners.width * result.owners.height)
+        self.assertEqual(sum(row.final_pixels for row in report.layers), report.pixels)
+
+    def test_project_round_trip_persists_the_mode_and_alpha_png(self):
+        green = Image.new("RGB", (40, 24), (20, 180, 20))
+        path = self.root / "c.png"
+        green.save(path)
+        project = import_frames([*self.paths, path])
+        placements = shifted(project, ((0, 0), (20, 0), (0, 40)))
+        edge_project = replace(project, edge_preserve=True)
+        result = render_project(edge_project, placements)
+        destination = self.root / "saved" / "stack.json"
+        destination.parent.mkdir()
+        save_project(edge_project, destination)
+        restored = load_project(destination)
+        self.assertTrue(restored.edge_preserve)
+        replay = render_project(restored, placements)
+        self.assertEqual(replay.owners.tobytes(), result.owners.tobytes())
+        self.assertEqual(replay.composite.tobytes(), result.composite.tobytes())
+        png = self.root / "proof.png"
+        export_png(restored, replay, png)
+        with Image.open(png) as proof:
+            self.assertEqual(proof.mode, "RGBA")
+            self.assertEqual(proof.size, (60, 64))
+            self.assertEqual(proof.getpixel((10, 35)), (0, 0, 0, 0))
+            self.assertEqual(proof.getpixel((10, 50)), (20, 180, 20, 255))
 
 
 if __name__ == "__main__":

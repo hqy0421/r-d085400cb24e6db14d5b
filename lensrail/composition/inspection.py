@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from PIL import Image, ImageChops
 
 from lensrail.alignment.residuals import LayerResidual, residual
+from lensrail.composition.scoring import UNCOVERED
 from lensrail.project import Box, Project
 from .render import Render
 
@@ -26,6 +27,7 @@ class StackInspection:
     changed: int
     layers: tuple[LayerInspection, ...]
     mask: Image.Image
+    uncovered: int = 0
 
 
 def inspect(project: Project, result: Render) -> StackInspection:
@@ -42,11 +44,16 @@ def inspect(project: Project, result: Render) -> StackInspection:
     lost_count = [0] * index
     gain_count = [0] * index
     for before, after in zip(result.automatic.tobytes(), result.owners.tobytes(), strict=True):
-        if before != after:
+        if before == after:
+            continue
+        if before < index:
             lost_count[before] += 1
+        if after < index:
             gain_count[after] += 1
     layers = tuple(LayerInspection(
         layer.id, layer.label, auto_count[i], final_count[i], gain_count[i], lost_count[i],
         residual(result.placements[i], registered[0], registered[i]),
     ) for i, layer in enumerate(project.layers))
-    return StackInspection(result.area, mask.width * mask.height, sum(gain_count), layers, mask)
+    covered = sum(final_count[:index])
+    return StackInspection(result.area, covered, sum(gain_count), layers, mask,
+                           final_count[UNCOVERED])
